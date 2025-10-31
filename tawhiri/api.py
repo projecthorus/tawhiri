@@ -353,13 +353,16 @@ def run_prediction(req,mode=None):
         # resp['prediction'] = _parse_stages(["ascent", "descent"], result)　元々のコード
         # --- 追加 ---
         valid_stages = ["ascent", "descent"]
+        filtered_result = result
         #分ける
         if mode == 'ascent':
             valid_stages = ["ascent"]
+            filtered_result = [result[0]]
         elif mode == 'descent':
             valid_stages = ["descent"]
+            filtered_result = [result[1]]
 
-        resp['prediction'] = _parse_stages(valid_stages, result)
+        resp['prediction'] = _parse_stages(valid_stages, filtered_result)
 
     elif req['profile'] == PROFILE_FLOAT:
         resp['prediction'] = _parse_stages(["ascent", "float"], result)
