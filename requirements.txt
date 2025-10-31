@@ -14,6 +14,7 @@ python-dateutil
 
 # Flask - pinned
 flask==1.1.4
+flask
 Jinja2==2.11.3
 markupsafe==2.0.1
 
