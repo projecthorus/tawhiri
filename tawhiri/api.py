@@ -28,8 +28,9 @@ from io import BytesIO
 from tawhiri import solver, models
 from tawhiri.dataset import Dataset as WindDataset
 from tawhiri.warnings import WarningCounts
-from tawhiri.csvformatter import format_csv, fix_data_longitudes
-from tawhiri.kmlformatter import format_kml
+from tawhiri.csvformatter import (format_csv, format_batch_csv,
+                                  fix_data_longitudes)
+from tawhiri.kmlformatter import format_kml, format_batch_kml
 from ruaumoko import Dataset as ElevationDataset
 
 app = Flask(__name__)
@@ -40,6 +41,20 @@ PROFILE_STANDARD = "standard_profile"
 PROFILE_FLOAT = "float_profile"
 PROFILE_REVERSE = "reverse_profile"
 STANDARD_FORMAT = "json"
+BATCH_FORMATS = (STANDARD_FORMAT, "csv", "kml")
+
+PRED_TYPE_SINGLE = "single"
+PRED_TYPE_LAUNCH_SPACING = {
+    "1_hour": 3600,
+    "3_hour": 3 * 3600,
+    "6_hour": 6 * 3600,
+    "12_hour": 12 * 3600,
+    "daily": 24 * 3600,
+}
+DEFAULT_LAUNCH_WINDOW = 7 * 24 * 3600
+MAX_BATCH_LAUNCHES = 200
+DEFAULT_TRAJECTORY_INTERVAL = 60
+SOLVER_TIMESTEP = 60.0
 
 
 # Util functions ##############################################################
@@ -186,7 +201,55 @@ def parse_request(data):
     req['dataset'] = _extract_parameter(data, "dataset", _rfc3339_to_timestamp,
                                         LATEST_DATASET_KEYWORD)
 
+    req.update(_parse_batch_parameters(data, req))
+
     return req
+
+
+def _parse_batch_parameters(data, req):
+    """
+    Parse the batch prediction parameters. Returns an empty dict if this is a
+    request for a single prediction.
+
+    Batch mode must be opted into with 'launch_window_size' or
+    'trajectory_interval': existing clients already send 'pred_type' (including
+    '1_hour' etc, with one request per launch time) and expect a single
+    prediction back.
+    """
+    if ("launch_window_size" not in data
+            and "trajectory_interval" not in data):
+        return {}
+
+    pred_type = data.get("pred_type", PRED_TYPE_SINGLE)
+    if pred_type == PRED_TYPE_SINGLE:
+        return {}
+
+    if pred_type not in PRED_TYPE_LAUNCH_SPACING:
+        raise RequestException("Unknown pred_type '%s'." % pred_type)
+    if req['profile'] != PROFILE_STANDARD:
+        raise RequestException("Batch predictions are only available for the "
+                               "'%s' profile." % PROFILE_STANDARD)
+    if req['format'] not in BATCH_FORMATS:
+        raise RequestException("Unknown format '%s'." % req['format'])
+
+    interval = _extract_parameter(data, "trajectory_interval", int,
+                                  DEFAULT_TRAJECTORY_INTERVAL,
+                                  validator=lambda x: 30 <= x <= 3600)
+
+    window = _extract_parameter(data, "launch_window_size", int,
+                                DEFAULT_LAUNCH_WINDOW,
+                                validator=lambda x: x >= 0)
+
+    launches = window // PRED_TYPE_LAUNCH_SPACING[pred_type] + 1
+    if launches > MAX_BATCH_LAUNCHES:
+        raise RequestException("Batch of %d predictions is over the limit of "
+                               "%d." % (launches, MAX_BATCH_LAUNCHES))
+
+    return {
+        "pred_type": pred_type,
+        "launch_window_size": window,
+        "trajectory_interval": interval,
+    }
 
 
 def parse_request_ruaumoko(data):
@@ -291,61 +354,8 @@ def run_prediction(req):
 
     warningcounts = WarningCounts()
 
-    # Find wind data location
-    ds_dir = app.config.get('WIND_DATASET_DIR', WindDataset.DEFAULT_DIRECTORY)
-
-    # Dataset
-    try:
-        if req['dataset'] == LATEST_DATASET_KEYWORD:
-            tawhiri_ds = WindDataset.open_latest(persistent=True, directory=ds_dir)
-        else:
-            tawhiri_ds = WindDataset(datetime.fromtimestamp(req['dataset']), directory=ds_dir)
-    except IOError:
-        raise InvalidDatasetException("No matching dataset found.")
-    except ValueError as e:
-        raise InvalidDatasetException(*e.args)
-
-    # Note that hours and minutes are set to 00 as Tawhiri uses hourly datasets
-    resp['request']['dataset'] = \
-            tawhiri_ds.ds_time.strftime("%Y-%m-%dT%H:00:00Z")
-
-    # Stages
-    if req['profile'] == PROFILE_STANDARD:
-        stages = models.standard_profile(req['ascent_rate'],
-                                         req['burst_altitude'],
-                                         req['descent_rate'],
-                                         tawhiri_ds,
-                                         ruaumoko_ds(),
-                                         warningcounts)
-    elif req['profile'] == PROFILE_FLOAT:
-        stages = models.float_profile(req['ascent_rate'],
-                                      req['float_altitude'],
-                                      req['stop_datetime'],
-                                      tawhiri_ds,
-                                      warningcounts)
-    elif req['profile'] == PROFILE_REVERSE:
-        stages = models.reverse_profile(req['ascent_rate'],
-                                      tawhiri_ds,
-                                      ruaumoko_ds(),
-                                      warningcounts)
-    else:
-        raise InternalException("No implementation for known profile.")
-
-    # Run solver
-    try:
-        if req['profile'] == PROFILE_REVERSE:
-            # For the reverse prediction we simply set the time-step to be negative!
-            result = solver.solve(req['launch_datetime'], req['launch_latitude'],
-                                req['launch_longitude'], req['launch_altitude'],
-                                stages, dt=-60.0)
-        else:
-            result = solver.solve(req['launch_datetime'], req['launch_latitude'],
-                                req['launch_longitude'], req['launch_altitude'],
-                                stages)
-
-    except Exception as e:
-        raise PredictionException("Prediction did not complete: '%s'." %
-                                  str(e))
+    tawhiri_ds = _open_dataset(req)
+    result = _solve(req, tawhiri_ds, warningcounts)
 
     # Format trajectory
     if req['profile'] == PROFILE_STANDARD:
@@ -376,6 +386,137 @@ def run_prediction(req):
     return resp
 
 
+def _open_dataset(req):
+    """
+    Open the wind dataset for a request, and record its time in the request.
+    """
+    # Find wind data location
+    ds_dir = app.config.get('WIND_DATASET_DIR', WindDataset.DEFAULT_DIRECTORY)
+
+    # Dataset
+    try:
+        if req['dataset'] == LATEST_DATASET_KEYWORD:
+            tawhiri_ds = WindDataset.open_latest(persistent=True, directory=ds_dir)
+        else:
+            tawhiri_ds = WindDataset(datetime.fromtimestamp(req['dataset']), directory=ds_dir)
+    except IOError:
+        raise InvalidDatasetException("No matching dataset found.")
+    except ValueError as e:
+        raise InvalidDatasetException(*e.args)
+
+    # Note that hours and minutes are set to 00 as Tawhiri uses hourly datasets
+    req['dataset'] = \
+            tawhiri_ds.ds_time.strftime("%Y-%m-%dT%H:00:00Z")
+
+    return tawhiri_ds
+
+
+def _solve(req, tawhiri_ds, warningcounts, dt=SOLVER_TIMESTEP):
+    """
+    Build the model chain for a request and run the solver over it.
+    """
+    # Stages
+    if req['profile'] == PROFILE_STANDARD:
+        stages = models.standard_profile(req['ascent_rate'],
+                                         req['burst_altitude'],
+                                         req['descent_rate'],
+                                         tawhiri_ds,
+                                         ruaumoko_ds(),
+                                         warningcounts)
+    elif req['profile'] == PROFILE_FLOAT:
+        stages = models.float_profile(req['ascent_rate'],
+                                      req['float_altitude'],
+                                      req['stop_datetime'],
+                                      tawhiri_ds,
+                                      warningcounts)
+    elif req['profile'] == PROFILE_REVERSE:
+        stages = models.reverse_profile(req['ascent_rate'],
+                                      tawhiri_ds,
+                                      ruaumoko_ds(),
+                                      warningcounts)
+    else:
+        raise InternalException("No implementation for known profile.")
+
+    # Run solver
+    try:
+        if req['profile'] == PROFILE_REVERSE:
+            # For the reverse prediction we simply set the time-step to be negative!
+            result = solver.solve(req['launch_datetime'], req['launch_latitude'],
+                                req['launch_longitude'], req['launch_altitude'],
+                                stages, dt=-dt)
+        else:
+            result = solver.solve(req['launch_datetime'], req['launch_latitude'],
+                                req['launch_longitude'], req['launch_altitude'],
+                                stages, dt=dt)
+
+    except Exception as e:
+        raise PredictionException("Prediction did not complete: '%s'." %
+                                  str(e))
+
+    return result
+
+
+def _resample_stage(leg, interval):
+    """
+    Linearly interpolate a solved stage to one point every `interval` seconds,
+    always keeping the first and last points.
+    """
+    start, end = leg[0][0], leg[-1][0]
+    resampled = [leg[0]]
+    i = 0
+    t = start + interval
+    while t < end:
+        while leg[i + 1][0] < t:
+            i += 1
+        (t1, lat1, lng1, alt1), (t2, lat2, lng2, alt2) = leg[i], leg[i + 1]
+        frac = (t - t1) / (t2 - t1)
+        # Take the short way around where longitude wraps at 0/360
+        dlng = (lng2 - lng1 + 180.0) % 360.0 - 180.0
+        resampled.append((t,
+                          lat1 + frac * (lat2 - lat1),
+                          (lng1 + frac * dlng) % 360.0,
+                          alt1 + frac * (alt2 - alt1)))
+        t += interval
+    resampled.append(leg[-1])
+    return resampled
+
+
+def run_batch(req):
+    """
+    Run a standard profile prediction for each launch time in the launch window.
+    A launch which cannot be predicted is reported in place, without failing the
+    rest of the batch.
+    """
+    tawhiri_ds = _open_dataset(req)
+
+    interval = req['trajectory_interval']
+    dt = min(SOLVER_TIMESTEP, interval)
+
+    predictions = []
+    for offset in range(0, req['launch_window_size'] + 1,
+                        PRED_TYPE_LAUNCH_SPACING[req['pred_type']]):
+        launch = dict(req, launch_datetime=req['launch_datetime'] + offset)
+        entry = {
+            "launch_datetime":
+                _timestamp_to_rfc3339(launch['launch_datetime']),
+        }
+        warningcounts = WarningCounts()
+        try:
+            result = _solve(launch, tawhiri_ds, warningcounts, dt=dt)
+        except PredictionException as e:
+            entry['error'] = {"type": type(e).__name__, "description": str(e)}
+        else:
+            if interval > dt:
+                result = [_resample_stage(leg, interval) for leg in result]
+            entry['prediction'] = _parse_stages(["ascent", "descent"], result)
+            entry['warnings'] = warningcounts.to_dict()
+        predictions.append(entry)
+
+    req['launch_datetime'] = _timestamp_to_rfc3339(req['launch_datetime'])
+
+    return {"request": req, "predictions": predictions}
+
+
 def _parse_stages(labels, data):
     """
     Parse the predictor output for a set of stages.
@@ -396,6 +537,13 @@ def _parse_stages(labels, data):
     return prediction
 
 
+def _fix_longitudes(response):
+    for flight in response.get("predictions", [response]):
+        if "prediction" in flight:
+            fix_data_longitudes(flight)
+    return response
+
+
 # Flask App ###################################################################
 @app.route('/api/v{0}/'.format(API_VERSION), methods=['GET'])
 def main():
@@ -403,13 +551,16 @@ def main():
     Single API endpoint which accepts GET requests.
     """
     g.request_start_time = time.time()
-    response = run_prediction(parse_request(request.args))
+    req = parse_request(request.args)
+    is_batch = "launch_window_size" in req
+    response = run_batch(req) if is_batch else run_prediction(req)
     g.request_complete_time = time.time()
     response['metadata'] = _format_request_metadata()
 
     # Format the result data as per the users request
     if response["request"]["format"] == "csv":
-        _formatted = format_csv(fix_data_longitudes(response))
+        formatter = format_batch_csv if is_batch else format_csv
+        _formatted = formatter(_fix_longitudes(response))
         return send_file(
             BytesIO(_formatted['data'].encode()),
             mimetype="text/csv",
@@ -418,7 +569,8 @@ def main():
         )
 
     elif response["request"]["format"] == "kml":
-        _formatted = format_kml(fix_data_longitudes(response))
+        formatter = format_batch_kml if is_batch else format_kml
+        _formatted = formatter(_fix_longitudes(response))
         return send_file(
             BytesIO(_formatted['data'].encode()),
             as_attachment=True,

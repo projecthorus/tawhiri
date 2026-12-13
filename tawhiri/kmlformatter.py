@@ -14,21 +14,102 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with Tawhiri.  If not, see <http://www.gnu.org/licenses/>.
-from dateutil.parser import parse
+from xml.sax.saxutils import escape
+
+from tawhiri.filenames import prediction_filename
+
+def _standard_description(request):
+    return f"Ascent rate: {request['ascent_rate']:.1f}, descent rate: {request['descent_rate']:.1f}, with burst at {request['burst_altitude']:.1f}m."
+
+
+def _path_placemark(prediction, description):
+    coordinates = "".join(
+        f"{point['longitude']:.5f},{point['latitude']:.5f},{point['altitude']:.1f}\n"
+        for stage in prediction for point in stage["trajectory"])
+    return f"""<Placemark>
+<name>Flight path</name>
+<description>{description}</description>
+<styleUrl>#yellowPoly</styleUrl>
+<LineString>
+<extrude>1</extrude>
+<tesselate>1</tesselate>
+<altitudeMode>absolute</altitudeMode>
+<coordinates>
+{coordinates}
+</coordinates>
+</LineString></Placemark>"""
+
+
+def _standard_placemarks(prediction):
+    # Launch
+    _point = prediction[0]['trajectory'][0]
+    _launch = f"""
+<Placemark>
+<name>Balloon Launch</name>
+<description>Balloon launch at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
+<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
+</Placemark>
+"""
+    # Burst
+    _point = prediction[0]['trajectory'][-1]
+    _burst = f"""
+<Placemark>
+<name>Balloon Burst</name>
+<description>Balloon burst at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
+<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
+</Placemark>
+"""
+    # Landing
+    _point = prediction[-1]['trajectory'][-1]
+    _landing = f"""
+<Placemark>
+<name>Balloon Landing</name>
+<description>Balloon landing at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
+<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
+</Placemark>
+"""
+    return _launch + _burst + _landing
+
+
+def _document(name, description, body):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+<name>{name}</name>
+<description>{description}</description>
+<Style id="yellowPoly">
+<LineStyle>
+<color>7f00ffff</color>
+<width>4</width>
+</LineStyle>
+<PolyStyle>
+<color>7f00ff00</color>
+</PolyStyle>
+</Style>
+{body}
+</Document></kml>
+"""
+
+
+def _flight_folder(flight, path_description):
+    if "error" in flight:
+        content = f"<description>{escape(flight['error']['description'])}</description>"
+    else:
+        path = _path_placemark(flight["prediction"], path_description)
+        content = f"{path}\n{_standard_placemarks(flight['prediction'])}"
+    return f"""<Folder>
+<name>Launch {flight['launch_datetime']}</name>
+{content}
+</Folder>"""
+
 
 def format_kml(data):
     """ Format a Tawhiri prediction as KML """
 
-    # Generate LineString coordinates
-    _linestring_coords = ""
-    for stage in data["prediction"]:
-        for point in stage["trajectory"]:
-            _linestring_coords += f"{point['longitude']:.5f},{point['latitude']:.5f},{point['altitude']:.1f}\n"
-
     # Flight Path Descriptions
     if data['request']['profile'] == "standard_profile":
         # Standard Profile
-        _linestr_description = f"Ascent rate: {data['request']['ascent_rate']:.1f}, descent rate: {data['request']['descent_rate']:.1f}, with burst at {data['request']['burst_altitude']:.1f}m."
+        _linestr_description = _standard_description(data['request'])
         _flight_info = f"Flight Data for start time {data['request']['launch_datetime']}, at site: {data['request']['launch_latitude']:.4f},{data['request']['launch_longitude']:.4f}, standard flight profile."
     elif data['request']['profile'] == "float_profile":
         # Float Profile
@@ -45,36 +126,7 @@ def format_kml(data):
     # Generate Placemark information
     _placemarks = ""
     if data['request']['profile'] == "standard_profile":
-        # Standard Profile
-        # Launch
-        _point = data["prediction"][0]['trajectory'][0]
-        _launch = f"""
-<Placemark>
-<name>Balloon Launch</name>
-<description>Balloon launch at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
-<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
-</Placemark>
-"""
-        # Burst
-        _point = data["prediction"][0]['trajectory'][-1]
-        _burst = f"""
-<Placemark>
-<name>Balloon Burst</name>
-<description>Balloon burst at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
-<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
-</Placemark>
-"""
-        # Landing
-        _point = data["prediction"][-1]['trajectory'][-1]
-        _landing = f"""
-<Placemark>
-<name>Balloon Landing</name>
-<description>Balloon landing at {_point['latitude']:.5f},{_point['longitude']:.5f}, at {_point['datetime']}.</description>
-<Point><altitudeMode>absolute</altitudeMode><coordinates>{_point['longitude']:.5f},{_point['latitude']:.5f},{_point['altitude']:.1f}</coordinates></Point>
-</Placemark>
-"""
-        _placemarks += _launch + _burst + _landing
-
+        _placemarks += _standard_placemarks(data["prediction"])
 
     elif data['request']['profile'] == "float_profile":
         # Float Profile
@@ -131,48 +183,23 @@ def format_kml(data):
         raise InternalException("Unknown Flight Profile for KML export.")
 
     # Generate the final KML output
-    _output = f"""<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2">
-<Document>
-<name>Flight Path</name>
-<description>{_flight_info}</description>
-<Style id="yellowPoly">
-<LineStyle>
-<color>7f00ffff</color>
-<width>4</width>
-</LineStyle>
-<PolyStyle>
-<color>7f00ff00</color>
-</PolyStyle>
-</Style>
-<Placemark>
-<name>Flight path</name>
-<description>{_linestr_description}</description>
-<styleUrl>#yellowPoly</styleUrl>
-<LineString>
-<extrude>1</extrude>
-<tesselate>1</tesselate>
-<altitudeMode>absolute</altitudeMode>
-<coordinates>
-{_linestring_coords}
-</coordinates>
-</LineString></Placemark>
-{_placemarks}
-</Document></kml>
-"""
-
-    # Generate filename
-    _start_datestr = data["request"]["launch_datetime"]
-    _start_datetime = parse(_start_datestr)
-    _start_datestr = _start_datetime.strftime("%Y%m%d-%H%M%SZ")
-
-    _dataset_datestr = data["request"]["dataset"]
-    _dataset_datetime = parse(_dataset_datestr)
-    _dataset_datestr = _dataset_datetime.strftime("%Y%m%d%HZ")
-
-    _filename = f"{_start_datestr}_{data['request']['launch_latitude']:.4f}_{data['request']['launch_longitude']:.4f}_{data['request']['profile']}_{_dataset_datestr}.kml"
+    _path = _path_placemark(data["prediction"], _linestr_description)
+    _output = _document("Flight Path", _flight_info, f"{_path}\n{_placemarks}")
 
     return {
-        "filename": _filename, 
+        "filename": prediction_filename(data["request"], ".kml"),
         "data": _output
+    }
+
+
+def format_batch_kml(data):
+    request = data["request"]
+    description = f"Batch predictions from {request['launch_datetime']}, at site: {request['launch_latitude']:.4f},{request['launch_longitude']:.4f}, standard flight profile."
+    path_description = _standard_description(request)
+    folders = "\n".join(_flight_folder(flight, path_description)
+                        for flight in data["predictions"])
+
+    return {
+        "filename": prediction_filename(request, "_batch.kml"),
+        "data": _document("Flight Paths", description, folders)
     }

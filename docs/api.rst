@@ -152,6 +152,35 @@ general parameters above.
      - Time and date to stop the float prediction formatted as a RFC3339
        timestamp. Must be after the launch datetime.
 
+Batch Predictions
+~~~~~~~~~~~~~~~~~
+A batch predicts a ``standard_profile`` flight for each launch time in a window
+starting at ``launch_datetime``. A request is a batch if ``pred_type`` is not
+``single`` and ``launch_window_size`` or ``trajectory_interval`` is given.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Parameter
+     - Required
+     - Default Value
+     - Description
+   * - ``pred_type``
+     - required
+     - ``single``
+     - Time between launches: ``1_hour``, ``3_hour``, ``6_hour``, ``12_hour``
+       or ``daily``.
+   * - ``launch_window_size``
+     - optional
+     - ``604800`` (7 days)
+     - Window length in seconds, including both ends. Must be an integer, minimum 0.
+   * - ``trajectory_interval``
+     - optional
+     - ``60``
+     - Seconds between trajectory points. Must be an integer from ``30`` to
+       ``3600``. Launch, burst and landing are always included; intervals above
+       ``60`` are interpolated.
+
 Responses
 ~~~~~~~~~
 Responses are returned in JSON by default and consist of various fragments. Successful

@@ -14,7 +14,10 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with Tawhiri.  If not, see <http://www.gnu.org/licenses/>.
-from dateutil.parser import parse
+import csv
+from io import StringIO
+
+from tawhiri.filenames import prediction_filename
 
 def fix_data_longitudes(data):
     """ Fix all the longitudes in the prediction trajectory to -180 to 180. """
@@ -34,18 +37,31 @@ def format_csv(data):
         for point in stage["trajectory"]:
             _output += f"{point['datetime']},{point['latitude']:.5f},{point['longitude']:.5f},{point['altitude']:.1f}\n"
 
-    # Generate filename
-    _start_datestr = data["request"]["launch_datetime"]
-    _start_datetime = parse(_start_datestr)
-    _start_datestr = _start_datetime.strftime("%Y%m%d-%H%M%SZ")
+    return {
+        "filename": prediction_filename(data["request"], ".csv"),
+        "data": _output
+    }
 
-    _dataset_datestr = data["request"]["dataset"]
-    _dataset_datetime = parse(_dataset_datestr)
-    _dataset_datestr = _dataset_datetime.strftime("%Y%m%d%HZ")
 
-    _filename = f"{_start_datestr}_{data['request']['launch_latitude']:.4f}_{data['request']['launch_longitude']:.4f}_{data['request']['profile']}_{_dataset_datestr}.csv"
+def format_batch_csv(data):
+    output = StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["launch_datetime", "datetime", "latitude", "longitude",
+                     "altitude", "error"])
+    for flight in data["predictions"]:
+        launch = flight["launch_datetime"]
+        if "error" in flight:
+            writer.writerow([launch, "", "", "", "",
+                             flight["error"]["description"]])
+            continue
+        for stage in flight["prediction"]:
+            for point in stage["trajectory"]:
+                writer.writerow([launch, point["datetime"],
+                                 f"{point['latitude']:.5f}",
+                                 f"{point['longitude']:.5f}",
+                                 f"{point['altitude']:.1f}", ""])
 
     return {
-        "filename": _filename, 
-        "data": _output
+        "filename": prediction_filename(data["request"], "_batch.csv"),
+        "data": output.getvalue()
     }
