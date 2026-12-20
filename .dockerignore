@@ -1,0 +1,10 @@
+*
+!pyproject.toml
+!MANIFEST.in
+!README.md
+!AUTHORS
+!LICENCE
+!tawhiri/
+tawhiri/*.c
+tawhiri/*.so
+tawhiri/__pycache__/

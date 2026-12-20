@@ -20,7 +20,9 @@ Provide the HTTP API for Tawhiri.
 """
 
 from flask import Flask, jsonify, request, g, send_file
-from datetime import datetime
+from datetime import UTC, datetime
+from functools import lru_cache
+import os
 import time
 import strict_rfc3339
 from io import BytesIO
@@ -33,6 +35,8 @@ from tawhiri.kmlformatter import format_kml
 from ruaumoko import Dataset as ElevationDataset
 
 app = Flask(__name__)
+if "TAWHIRI_SETTINGS" in os.environ:
+    app.config.from_pyfile(os.path.abspath(os.environ["TAWHIRI_SETTINGS"]))
 
 API_VERSION = 1
 LATEST_DATASET_KEYWORD = "latest"
@@ -43,12 +47,14 @@ STANDARD_FORMAT = "json"
 
 
 # Util functions ##############################################################
-def ruaumoko_ds():
-    if not hasattr("ruaumoko_ds", "once"):
-        ds_loc = app.config.get('ELEVATION_DATASET', ElevationDataset.default_location)
-        ruaumoko_ds.once = ElevationDataset(ds_loc)
+@lru_cache(maxsize=1)
+def _open_elevation(path):
+    return ElevationDataset(path)
 
-    return ruaumoko_ds.once
+
+def ruaumoko_ds():
+    return _open_elevation(app.config.get("ELEVATION_DATASET", ElevationDataset.default_location))
+
 
 def _rfc3339_to_timestamp(dt):
     """
@@ -300,7 +306,9 @@ def run_prediction(req):
         if req['dataset'] == LATEST_DATASET_KEYWORD:
             tawhiri_ds = WindDataset.open_latest(persistent=True, directory=ds_dir)
         else:
-            tawhiri_ds = WindDataset(datetime.fromtimestamp(req['dataset']), directory=ds_dir)
+            # Dataset filenames and model epochs use naive UTC datetimes.
+            forecast = datetime.fromtimestamp(req['dataset'], UTC).replace(tzinfo=None)
+            tawhiri_ds = WindDataset(forecast, directory=ds_dir)
     except IOError:
         raise InvalidDatasetException("No matching dataset found.")
     except ValueError as e:
@@ -415,7 +423,7 @@ def main():
             BytesIO(_formatted['data'].encode()),
             mimetype="text/csv",
             as_attachment=True,
-            attachment_filename=_formatted['filename']
+            download_name=_formatted['filename']
         )
 
     elif response["request"]["format"] == "kml":
@@ -423,7 +431,7 @@ def main():
         return send_file(
             BytesIO(_formatted['data'].encode()),
             as_attachment=True,
-            attachment_filename=_formatted['filename']
+            download_name=_formatted['filename']
         )
 
     elif response["request"]["format"] == "json":

@@ -33,8 +33,7 @@ from collections import namedtuple
 import mmap
 import os
 import os.path
-import signal
-import operator
+from time import monotonic
 from datetime import datetime
 import logging
 
@@ -168,50 +167,29 @@ class Dataset(object):
                 yield cls._listdir_type(ds_time, suffix, filename,
                                         os.path.join(directory, filename))
 
-    cached_latest = None
-
-    # prune_latest is registered as the signal handler for SIGALRM at the
-    # bottom of the file.
-    @classmethod
-    def prune_latest(cls, signum, stack_frame):
-        cls.cached_latest = None
+    _latest = None
 
     @classmethod
     def open_latest(cls, directory=DEFAULT_DIRECTORY, persistent=False):
-        """
-        Find the most recent datset in `directory`, and open it
+        """Find the latest forecast, optionally reusing a mapping for 60s of inactivity."""
+        entries = cls.listdir(directory, only_suffices=("",))
+        latest = max((entry.ds_time for entry in entries), default=None)
+        if latest is None:
+            raise FileNotFoundError(f"No wind dataset in {directory}")
 
-        :type directory: string
-        :param directory: directory to search
-        :type persistent: bool
-        :param persistent: should the latest dataset be cached, and re-used?
-        :rtype: :class:`Dataset`
-        """
+        now = monotonic()
+        cached = cls._latest
+        if cached and now >= cached[0]:
+            cls._latest = cached = None
 
-        datasets = Dataset.listdir(directory, only_suffices=('', ))
-        latest = sorted(datasets, reverse=True)[0].ds_time
-
-        cached = cls.cached_latest
-        valid = cached and \
-                cached.ds_time == latest and \
-                cached.directory == directory
-
-        if valid:
-            if persistent:
-                # Refresh countdown
-                signal.alarm(60)
-
-            return cls.cached_latest
+        if (cached and cached[1].ds_time == latest and
+                cached[1].directory == directory and hasattr(cached[1], "array")):
+            dataset = cached[1]
         else:
-            ds = Dataset(latest, directory=directory)
-
-            if persistent:
-                # Start the countdown
-                signal.alarm(60)
-                # note, this creates a ref cycle.
-                cls.cached_latest = ds
-
-            return ds
+            dataset = cls(latest, directory=directory)
+        if persistent:
+            cls._latest = (now + 60, dataset)
+        return dataset
 
     def __init__(self, ds_time, directory=DEFAULT_DIRECTORY, new=False):
         """
@@ -233,12 +211,10 @@ class Dataset(object):
 
         self.fn = self.filename(self.ds_time, directory=self.directory)
 
-        prot = mmap.PROT_READ
-        flags = mmap.MAP_SHARED
+        access = mmap.ACCESS_WRITE if new else mmap.ACCESS_READ
 
         if new:
             mode = "w+b"
-            prot |= mmap.PROT_WRITE
             msg = "truncate and write"
         else:
             mode = "rb"
@@ -258,7 +234,7 @@ class Dataset(object):
                                         .format(self.size, sz))
             f.seek(0, 0)
 
-            self.array = mmap.mmap(f.fileno(), 0, prot=prot, flags=flags)
+            self.array = mmap.mmap(f.fileno(), self.size, access=access)
 
     def __del__(self):
         self.close()
@@ -277,6 +253,3 @@ class Dataset(object):
         if hasattr(self, 'array'):
             logger.info("Closing dataset %s %s", self.ds_time, self.fn)
             del self.array
-
-
-signal.signal(signal.SIGALRM, Dataset.prune_latest)

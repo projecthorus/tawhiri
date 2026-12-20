@@ -1,11 +1,2 @@
-graft docs
-graft deploy
-graft ui
-
-include AUTHORS
-include LICENCE
-include README.md
-include requirements.txt
-
-include tawhiri/template.kml
-recursive-include tawhiri *.pyx
+recursive-include tawhiri *.pyx *.pxd
+recursive-include tests *.py

@@ -36,7 +36,7 @@ memory access.
 """
 
 
-from magicmemoryview import MagicMemoryView
+from libc.math cimport isfinite
 from .warnings cimport WarningCounts
 
 
@@ -46,7 +46,7 @@ DEF VAR_U = 1
 DEF VAR_V = 2
 
 
-ctypedef float[:, :, :, :, :] dataset
+ctypedef const float[:, :, :, :, ::1] dataset
 
 cdef struct Lerp1:
     long index
@@ -74,12 +74,15 @@ def make_interpolator(dataset, WarningCounts warnings):
     wind velocities.
     """
 
-    cdef float[:, :, :, :, :] data
+    cdef const float[:, :, :, :, ::1] data
 
     if warnings is None:
         raise TypeError("Warnings must not be None")
 
-    data = MagicMemoryView(dataset.array, (65, 47, 3, 361, 720), b"f")
+    # Index limits in pick3 and search assume this exact grid.
+    if dataset.shape != (65, 47, 3, 361, 720):
+        raise ValueError("Unexpected wind grid dimensions")
+    data = memoryview(dataset.array).cast("f", shape=dataset.shape)
 
     def f(hour, lat, lng, alt):
         return get_wind(data, warnings, hour, lat, lng, alt)
@@ -104,6 +107,8 @@ cdef object get_wind(dataset ds, WarningCounts warnings,
     cdef long altidx
     cdef double lower, upper, u, v
 
+    if not isfinite(alt):
+        raise RangeError("alt", alt)
     pick3(hour, lat, lng, lerps)
 
     altidx = search(ds, lerps, alt)
@@ -131,9 +136,9 @@ cdef long pick(double left, double step, long n, double value,
     cdef long b
 
     a = (value - left) / step
-    b = <long> a
-    if b < 0 or b >= n - 1:
+    if not isfinite(a) or a < 0 or a >= n - 1:
         raise RangeError(variable_name, value)
+    b = <long> a
     l = a - b
 
     out[0] = Lerp1(b, 1 - l)

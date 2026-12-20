@@ -15,10 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with Tawhiri.  If not, see <http://www.gnu.org/licenses/>.
 
-from __future__ import print_function
-from nose.tools import assert_equal, assert_almost_equal
-from nose.tools import assert_true, assert_false
-from mock import patch, Mock
+from unittest.mock import patch, Mock
+
+import pytest
 
 from tawhiri import models, warnings
 
@@ -28,7 +27,7 @@ class TestModels:
     def test_constant_ascent(self):
         for rate in (0.0, 1.0, -1.0):
             f = models.make_constant_ascent(rate)
-            assert_equal(f(0, 0, 0, 0), (0.0, 0.0, rate))
+            assert f(0, 0, 0, 0) == (0.0, 0.0, rate)
 
     def test_drag_descent(self):
         # Precomputed values from old C predictor for a few sea level descent
@@ -58,9 +57,9 @@ class TestModels:
             f = models.make_drag_descent(sldr)
             for alt in checks[sldr]:
                 _a, _b, rate = f(0, 0, 0, alt)
-                assert_equal(_a, 0.0)
-                assert_equal(_b, 0.0)
-                assert_almost_equal(rate, checks[sldr][alt])
+                assert _a == 0.0
+                assert _b == 0.0
+                assert rate == pytest.approx(checks[sldr][alt], abs=5e-8)
 
     @patch('tawhiri.interpolate.make_interpolator')
     @patch('calendar.timegm')
@@ -74,43 +73,43 @@ class TestModels:
         w = warnings.WarningCounts()
         f = models.make_wind_velocity(ds, w)
         dlat, dlng, zero = f(10.0, 52.0, 0.5, 1000.0)
-        assert_equal(zero, 0.0)
+        assert zero == 0.0
         get_wind.assert_called_with(0.0, 52.0, 0.5, 1000.0)
 
         # Computed by hand
-        assert_almost_equal(dlat, -4.495895997e-5)
-        assert_almost_equal(dlng, 4.381527359e-5)
+        assert dlat == pytest.approx(-4.495895997e-5, abs=5e-8)
+        assert dlng == pytest.approx(4.381527359e-5, abs=5e-8)
 
         assert not w.any
 
     def test_burst_termination(self):
         for alt in (0.0, 5000.0, 50000.0):
             f = models.make_burst_termination(alt)
-            assert_false(f(0, 0, 0, alt - 1.0))
-            assert_true(f(0, 0, 0, alt))
-            assert_true(f(0, 0, 0, alt + 1.0))
+            assert not f(0, 0, 0, alt - 1.0)
+            assert f(0, 0, 0, alt)
+            assert f(0, 0, 0, alt + 1.0)
 
     def test_sea_level_termination(self):
         f = models.sea_level_termination
-        assert_false(f(0, 0, 0, 5000.0))
-        assert_false(f(0, 0, 0, 1.0))
-        assert_true(f(0, 0, 0, 0.0))
-        assert_true(f(0, 0, 0, -1.0))
+        assert not f(0, 0, 0, 5000.0)
+        assert not f(0, 0, 0, 1.0)
+        assert f(0, 0, 0, 0.0)
+        assert f(0, 0, 0, -1.0)
 
     def test_elevation_data_termination(self):
         ds = Mock()
         f = models.make_elevation_data_termination(ds)
         ds.get.return_value = 23.0
-        assert_false(f(0, 52.0, 0.5, 23.1))
-        assert_true(f(0, 52.0, 0.5, 22.9))
-        assert_true(f(0, 52.0, 0.5, -5.0))
+        assert not f(0, 52.0, 0.5, 23.1)
+        assert f(0, 52.0, 0.5, 22.9)
+        assert f(0, 52.0, 0.5, -5.0)
 
     def test_time_termination(self):
         f = models.make_time_termination(10.0)
-        assert_false(f(0, 0, 0, 0))
-        assert_false(f(10, 0, 0, 0))
-        assert_true(f(11, 0, 0, 0))
-        assert_true(f(50000, 0, 0, 0))
+        assert not f(0, 0, 0, 0)
+        assert not f(10, 0, 0, 0)
+        assert f(11, 0, 0, 0)
+        assert f(50000, 0, 0, 0)
 
     def test_linear_model(self):
         m1, m2, m3 = Mock(), Mock(), Mock()
@@ -118,7 +117,7 @@ class TestModels:
         m2.return_value = (2, 2, 2)
         m3.return_value = (3, 3, 3)
         f = models.make_linear_model((m1, m2, m3))
-        assert_equal(f(0, 0, 0, 0), (6, 6, 6))
+        assert f(0, 0, 0, 0) == (6, 6, 6)
         m1.assert_called_with(0, 0, 0, 0)
         m2.assert_called_with(0, 0, 0, 0)
         m3.assert_called_with(0, 0, 0, 0)
@@ -128,23 +127,23 @@ class TestModels:
         f = models.make_any_terminator((t1, t2, t3))
 
         t1.return_value = t2.return_value = t3.return_value = False
-        assert_false(f(0, 0, 0, 0))
+        assert not f(0, 0, 0, 0)
         t1.assert_called_with(0, 0, 0, 0)
         t2.assert_called_with(0, 0, 0, 0)
         t3.assert_called_with(0, 0, 0, 0)
 
         t1.return_value = True
-        assert_true(f(1, 1, 1, 1))
+        assert f(1, 1, 1, 1)
         t1.assert_called_with(1, 1, 1, 1)
         t1.return_value = False
 
         t2.return_value = True
-        assert_true(f(2, 2, 2, 2))
+        assert f(2, 2, 2, 2)
         t2.assert_called_with(2, 2, 2, 2)
         t2.return_value = False
 
         t3.return_value = True
-        assert_true(f(3, 3, 3, 3))
+        assert f(3, 3, 3, 3)
         t3.assert_called_with(3, 3, 3, 3)
         t3.return_value = False
 
@@ -172,7 +171,7 @@ class TestModels:
         drag.assert_called_with(6.0)
         linear.assert_called_with(['drag', 'wind'])
         elev.assert_called_with(elev_ds)
-        assert_equal(model, (('linear', 'burst'), ('linear', 'elev')))
+        assert model == (('linear', 'burst', 60), ('linear', 'elev', 60))
         assert not warns.any
 
     @patch('tawhiri.models.make_linear_model')
@@ -194,5 +193,5 @@ class TestModels:
         linear.assert_called_with(['const', 'wind'])
         burst.assert_called_with(12000.0)
         time.assert_called_with(7200.0)
-        assert_equal(model, (('linear', 'burst'), ('wind', 'time')))
+        assert model == (('linear', 'burst', 60), ('wind', 'time', 1200))
         assert not warns.any
