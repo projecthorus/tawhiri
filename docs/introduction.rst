@@ -13,16 +13,16 @@ Setup & Installation
 Predictor
 ~~~~~~~~~
 
-…is written for Python 3 (though is compatible with Python 2) and needs Cython:
+Use 64-bit Python 3.11 or newer with a C compiler and Python headers.
 
 .. code:: bash
 
-    $ virtualenv venv
+    $ python3.14 -m venv venv
     $ source venv/bin/activate
-    $ pip install cython
-    $ python setup.py build_ext --inplace
+    $ python -m pip install -e '.[test]'
+    $ python -m pytest
 
-The last line (re-)builds the Cython extensions, and needs to be run again after modifying any `.pyx` files.
+Repeat the install after changing Cython sources.
 
 Downloader
 ~~~~~~~~~~
@@ -42,8 +42,8 @@ to load configuration from a file:
     ELEVATION_DATASET = '/path/to/ruaumoko-dataset'
     WIND_DATASET_DIR = '/path/to/tawhiri-datasets'
     EOL
-    $ tawhiri-webapp runserver -rd
+    $ TAWHIRI_SETTINGS="$PWD/devel-settings.txt" tawhiri-webapp runserver -rd
 
-See the output of ``tawhiri-webapp -?`` and ``tawhiri-webapp runserver -?`` for
+See the output of ``tawhiri-webapp --help`` and ``tawhiri-webapp runserver --help`` for
 more information.
 

@@ -2,8 +2,8 @@ from __future__ import print_function
 
 import json
 
-from flask_testing import TestCase
-from mock import patch, MagicMock
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
 from urllib.parse import urlencode
 
 from tawhiri.api import app
@@ -12,9 +12,8 @@ from tawhiri.api import app
 API_ROOT = '/api/v1/'
 
 class BasicApiTest(TestCase):
-    def create_app(self):
-        app.debug = True
-        return app
+    def setUp(self):
+        self.client = app.test_client()
 
     def test_root_get(self):
         """Check that simply GET-ing the API root with no parameters results in
@@ -25,7 +24,7 @@ class BasicApiTest(TestCase):
         response = self.client.get(API_ROOT)
 
         # Check request is right type with a JSON body
-        self.assert400(response)
+        self.assertEqual(response.status_code, 400)
         json_body = response.json
         self.assertIsNotNone(json_body)
 
@@ -77,7 +76,7 @@ class BasicApiTest(TestCase):
         print('Response body:', json.dumps(body, indent=2))
 
         # Check response succeeded
-        self.assert200(response)
+        self.assertEqual(response.status_code, 200)
 
         # Check strftime mock
         self.assertEqual(body['request']['dataset'], 'strftime_mock')
@@ -93,3 +92,42 @@ class BasicApiTest(TestCase):
             self.assertEqual(len(expected), len(leg['trajectory']))
 
             # TODO: Compare results for equality
+
+
+def test_elevation_cache(tmp_path, monkeypatch):
+    from tawhiri import api
+
+    with patch.object(api, "ElevationDataset") as reader:
+        reader.return_value.get.return_value = 59
+        for name in ["first", "first", "second"]:
+            monkeypatch.setitem(app.config, "ELEVATION_DATASET", tmp_path / name)
+            response = app.test_client().get("/api/ruaumoko/?latitude=-34.93&longitude=138.6")
+            assert response.json["altitude"] == 59
+        assert reader.call_count == 2
+    api._open_elevation.cache_clear()
+
+
+def test_formats_and_utc_dataset(tmp_path, monkeypatch):
+    from xml.etree import ElementTree
+    from datetime import datetime
+    from tawhiri.dataset import Dataset
+
+    Dataset(datetime(2026, 1, 1), tmp_path, new=True).close()
+    monkeypatch.setitem(app.config, "WIND_DATASET_DIR", tmp_path)
+    client = app.test_client()
+    params = dict(launch_latitude=52, launch_longitude=359, launch_altitude=0,
+                  launch_datetime="2026-01-01T01:00:00Z", dataset="2026-01-01T10:30:00+10:30",
+                  ascent_rate=5, descent_rate=5, burst_altitude=1000)
+    with patch("tawhiri.api.ruaumoko_ds") as terrain:
+        terrain.return_value.get.return_value = 0
+        for fmt in ["json", "csv", "kml"]:
+            response = client.get(API_ROOT, query_string=dict(params, format=fmt))
+            assert response.status_code == 200, response.data
+            if fmt == "json":
+                assert response.json["request"]["dataset"] == "2026-01-01T00:00:00Z"
+                continue
+            assert response.headers["Content-Disposition"].endswith("." + fmt)
+            if fmt == "csv":
+                assert b"52.0000,-1.0000" in response.data
+            else:
+                assert ElementTree.fromstring(response.data).tag.endswith("kml")

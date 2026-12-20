@@ -18,17 +18,22 @@
 Command-line manager for API webapp
 
 """
+import argparse
 import os
-from flask import send_file, send_from_directory, redirect, url_for
-# Change import to work with flask 1.1.4
-#from flask.ext.script import Manager
-from flask_script import Manager
+
+from flask import redirect, send_file, send_from_directory, url_for
+
 from .api import app
-manager = Manager(app)
+
 
 def main():
-    if 'TAWHIRI_SETTINGS' in os.environ:
-        app.config.from_envvar('TAWHIRI_SETTINGS')
+    parser = argparse.ArgumentParser(description="Run the Tawhiri development server")
+    parser.add_argument("command", choices=["runserver"])
+    parser.add_argument("-H", "--host", default="127.0.0.1")
+    parser.add_argument("-p", "--port", type=int, default=5000)
+    parser.add_argument("-d", "--debug", action="store_true", default=app.debug)
+    parser.add_argument("-r", "--reload", action="store_true")
+    args = parser.parse_args()
 
     ui_dir = app.config.get('UI_DIR')
     if ui_dir is not None:
@@ -44,4 +49,4 @@ def main():
         def send_ui_redirect():
             return redirect(url_for('send_index'))
 
-    return manager.run()
+    app.run(host=args.host, port=args.port, debug=args.debug, use_reloader=args.reload)

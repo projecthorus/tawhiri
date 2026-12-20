@@ -10,3 +10,8 @@ test_prediction_data.js
 test_prediction.kml
 loglog.png
 .coverage
+
+/dataset/
+.venv/
+*.egg-info/
+.pytest_cache/

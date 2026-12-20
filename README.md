@@ -37,21 +37,35 @@ general](http://www.cusf.co.uk/wiki/landing_predictor).
 
 ### Predictor
 
-…is written for Python 3 (>3.6, due to the use of f-strings) and needs Cython:
+Use 64-bit Python 3.11 or newer with a C compiler and Python development
+headers. Pip installs Cython in the isolated build environment.
 
 ```bash
-$ virtualenv venv
-$ source venv/bin/activate
-$ pip install -r requirements.txt
-$ python setup.py build_ext --inplace
+python3.14 -m venv venv
+source venv/bin/activate
+python -m pip install -e .
 ```
 
-The last line (re-)builds the Cython extensions, and needs to be run again
-after modifying any `.pyx` files.
+Repeat the install after editing Cython files.
 
 Run with:
 ```bash
-$ tawhiri-webapp runserver
+tawhiri-webapp runserver
+```
+
+### Running Locally for testing
+
+The default paths are `/srv/tawhiri-datasets/` for wind files named by UTC
+forecast hour (`YYYYMMDDHH`) and `/srv/ruaumoko-dataset` for elevation.
+To use a local directory containing both, create a Python settings file:
+
+```bash
+cat > settings.py <<EOF
+WIND_DATASET_DIR = "$PWD/dataset"
+ELEVATION_DATASET = "$PWD/dataset/ruaumoko-dataset"
+EOF
+export TAWHIRI_SETTINGS="$PWD/settings.py"
+tawhiri-webapp runserver
 ```
 
 ### Downloader

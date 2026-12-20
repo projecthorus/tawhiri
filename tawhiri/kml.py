@@ -2,7 +2,7 @@ import jinja2
 
 loader = jinja2.PackageLoader('tawhiri', '')
 env = jinja2.Environment(loader=loader,
-                         extensions=['jinja2.ext.autoescape'],
+                         autoescape=True,
                          undefined=jinja2.StrictUndefined)
 template = env.get_template("template.kml")
 
